@@ -104,7 +104,7 @@ The service reads `status` and `enabled` of every DRM connector at each 5-second
 signalk-kiosk: monitor connected, no output enabled at <n> checks in a row; restarting the kiosk (https://github.com/cage-kiosk/cage/issues/550)
 ```
 
-The service restarts the kiosk only after 10 minutes of checks, counted from its own start and from each restart it requested, so an output that cage can never enable restarts the kiosk at most every 10 minutes. It counts only connectors that read `connected`: a monitor that reports itself disconnected while it gets no picture does not lead to a restart. With `-m last`, the outputs cage does not use are disabled, so one enabled output is enough. A kiosk enabled with `--no-screen-pause` has no such service, and `sudo systemctl restart signalk-kiosk.service` brings the screen back by hand.
+The service restarts the kiosk only after 10 minutes of checks, counted from its own start and from each restart it requested, so an output that cage can never enable restarts the kiosk at most every 10 minutes. It counts only connectors that read `connected`: a monitor that reports itself disconnected while it gets no picture does not lead to a restart. With `-m last`, the outputs cage does not use are disabled, so one enabled output is enough. A kiosk enabled with `--no-screen-pause` has no such service, and `sudo systemctl restart signalk-kiosk.service` brings the screen back by hand. `signalk update` replaces the `signalk kiosk` helper but not the installed watch, so a watch written by an earlier `enable` restarts nothing until `signalk kiosk enable` runs again; the `screen pause` line of `signalk kiosk status` says which applies.
 
 ## Chromium's frame-metrics stall
 

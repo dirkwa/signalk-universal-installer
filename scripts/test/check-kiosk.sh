@@ -1710,6 +1710,16 @@ if grep -qF 'screen pause on, watch active: it pauses the browser while every mo
 else
     miss "status with screen pause on: $(grep -E 'screen pause|browser now' <<<"$status_out")"
 fi
+# A watch installed by an older enable, as `signalk update` leaves it.
+cp "$root/usr/local/lib/signalk-kiosk/screen-watch" "$state/screen-watch.current"
+sed -i '/^output_lost()/,/^}/d' "$root/usr/local/lib/signalk-kiosk/screen-watch"
+status_out=$(run_helper status 2>&1)
+if grep -qF 'is off, and does not restart a kiosk without output until enable runs again' <<<"$status_out"; then
+    ok "status: a watch from an older enable is not said to restart the kiosk"
+else
+    miss "status with an older watch: $(grep 'screen pause' <<<"$status_out")"
+fi
+cp "$state/screen-watch.current" "$root/usr/local/lib/signalk-kiosk/screen-watch"
 printf 'Tl\nTl\n' >"$state/browser-stat"
 status_out=$(run_helper status 2>&1)
 if grep -qE '^  browser now +paused \(its processes are stopped\)$' <<<"$status_out"; then

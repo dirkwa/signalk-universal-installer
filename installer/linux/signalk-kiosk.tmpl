@@ -2086,9 +2086,14 @@ cmd_status() {
     # The setting, and the state of its watch (signalk-kiosk-screen.service);
     # "browser now" below says whether the watch has paused the browser. Off
     # only when enable was given --no-screen-pause; a conf from before the
-    # setting has no watch installed.
+    # setting has no watch installed. `signalk update` replaces this helper
+    # but not the installed watch, so whether the watch restarts a kiosk
+    # without output is read from the watch itself.
     if [[ -f "$SCREEN_UNIT_FILE" ]]; then
-        printf '  %-12s %s\n' "screen pause" "on, watch $(systemctl is-active "$SCREEN_UNIT" 2>/dev/null || true): it pauses the browser while every monitor that answers DDC/CI is off, and restarts the kiosk when cage has no output enabled (enable --no-screen-pause to turn off)"
+        local restarts="and restarts the kiosk when cage has no output enabled"
+        grep -q '^output_lost()' "$SCREEN_WATCH_FILE" 2>/dev/null \
+            || restarts="and does not restart a kiosk without output until enable runs again"
+        printf '  %-12s %s\n' "screen pause" "on, watch $(systemctl is-active "$SCREEN_UNIT" 2>/dev/null || true): it pauses the browser while every monitor that answers DDC/CI is off, ${restarts} (enable --no-screen-pause to turn off)"
     else
         printf '  %-12s %s\n' "screen pause" "off: no screen watch pauses the browser or restarts a kiosk without output"
     fi
