@@ -942,6 +942,11 @@ EOF
 # ${SCREEN_STATE}/answered, so a monitor switched off since boot is still
 # known to have DDC/CI, and another monitor on the same connector is not.
 #
+# The watch also restarts the kiosk unit when a monitor is connected and no
+# DRM connector has an output enabled (output_lost), at most once per
+# RESTART_GAP seconds of checks: cage 0.3.1 does not recover from a lost GL
+# context (cage-kiosk/cage#550).
+#
 # The browser's processes are found by user and name, not by cgroup:
 # pam_systemd moves cage into the session's scope and Chromium moves itself
 # into a scope of its own, so the unit's cgroup holds neither.
@@ -950,7 +955,8 @@ render_screen_watch() {
 #!/usr/bin/env bash
 # Run by signalk-kiosk-screen.service as root. Written by `signalk kiosk
 # enable` and rewritten by every enable — do not edit.
-#   screen-watch          watch the monitors, pause and resume the browser
+#   screen-watch          watch the monitors, pause and resume the browser,
+#                         restart the kiosk when cage has no output enabled
 #   screen-watch resume   resume the browser once (the unit's ExecStopPost)
 set -uo pipefail
 
@@ -961,6 +967,14 @@ STEP="${KIOSK_SCREEN_STEP:-5}"
 MISSES="${KIOSK_SCREEN_MISSES:-3}"
 # Tests stop the loop after this many checks; 0 runs it until stopped.
 ROUNDS="${KIOSK_SCREEN_ROUNDS:-0}"
+# Checks in a row with a monitor connected and no output enabled before the
+# kiosk is restarted: 6 at 5s apart span 25s, longer than cage takes to
+# enable a monitor that is plugged in or switched on.
+BLANK_CHECKS="${KIOSK_SCREEN_BLANK_CHECKS:-6}"
+# Seconds of checks, counted as rounds times STEP, from the watch's start and
+# from each restart it requested before it restarts the kiosk, so an output
+# that cage can never enable restarts the kiosk at most once in this time.
+RESTART_GAP="${KIOSK_SCREEN_RESTART_GAP:-600}"
 # Chromium's processes are all named chromium; Chrome's, chrome; Pi OS
 # Bookworm's chromium-browser is cut to 15 characters by the kernel.
 BROWSER_NAMES='chromium|chrome|chromium-browse'
@@ -1055,6 +1069,24 @@ screen_visible() {
     return "$visible"
 }
 
+# True while a monitor is connected and no connector has an output enabled,
+# so no screen shows the browser. In cage-kiosk/cage#550, cage 0.3.1 lost
+# its GL context after GPU resets and kept running; when the monitor was
+# switched on again, cage could not enable its output, and the screen stayed
+# black until cage was restarted. With -m last, the outputs cage does not use
+# are disabled, so one enabled connector is enough. False as soon as a
+# connected connector's enabled file cannot be read.
+output_lost() {
+    local c state lost=1
+    for c in "${SYSFS}"/class/drm/card*-*; do
+        [[ "$(cat "$c/status" 2>/dev/null)" == connected ]] || continue
+        state=$(cat "$c/enabled" 2>/dev/null) || return 1
+        [[ "$state" == enabled ]] && return 1
+        lost=0
+    done
+    return "$lost"
+}
+
 if [[ "${1:-}" == resume ]]; then
     signal_browser CONT
     exit 0
@@ -1065,6 +1097,8 @@ trap 'signal_browser CONT; exit 0' TERM INT
 signal_browser CONT
 paused=0
 misses=0
+blank=0
+next_restart=$RESTART_GAP
 round=0
 while :; do
     if screen_visible; then
@@ -1083,6 +1117,19 @@ while :; do
             paused=1
         fi
     fi
+    if output_lost; then
+        blank=$(( blank + 1 ))
+    else
+        blank=0
+    fi
+    if (( blank >= BLANK_CHECKS && round * STEP >= next_restart )); then
+        echo "signalk-kiosk: monitor connected, no output enabled at ${blank} checks in a row; restarting the kiosk (https://github.com/cage-kiosk/cage/issues/550)"
+        # --no-block: the restart stops this watch too (PartOf).
+        systemctl --no-block restart signalk-kiosk.service \
+            || echo "signalk-kiosk: restarting signalk-kiosk.service failed"
+        blank=0
+        next_restart=$(( round * STEP + RESTART_GAP ))
+    fi
     round=$(( round + 1 ))
     (( ROUNDS == 0 || round < ROUNDS )) || break
     # In the background, so the TERM trap runs without waiting out the sleep.
@@ -1100,7 +1147,7 @@ render_screen_unit() {
 # Written by \`signalk kiosk enable\`; removed by \`signalk kiosk disable\` and
 # by \`signalk kiosk enable --no-screen-pause\`.
 [Unit]
-Description=Signal K kiosk: pause the browser while the monitor is off
+Description=Signal K kiosk: pause the browser while the monitor is off, restart cage with no output
 Documentation=${DOC_URL}
 After=${KIOSK_UNIT}
 BindsTo=${KIOSK_UNIT}
@@ -2039,11 +2086,16 @@ cmd_status() {
     # The setting, and the state of its watch (signalk-kiosk-screen.service);
     # "browser now" below says whether the watch has paused the browser. Off
     # only when enable was given --no-screen-pause; a conf from before the
-    # setting has no watch installed.
+    # setting has no watch installed. `signalk update` replaces this helper
+    # but not the installed watch, so whether the watch restarts a kiosk
+    # without output is read from the watch itself.
     if [[ -f "$SCREEN_UNIT_FILE" ]]; then
-        printf '  %-12s %s\n' "screen pause" "on, watch $(systemctl is-active "$SCREEN_UNIT" 2>/dev/null || true): it pauses the browser while every monitor that answers DDC/CI is off (enable --no-screen-pause to turn off)"
+        local restarts="and restarts the kiosk when cage has no output enabled"
+        grep -q '^output_lost()' "$SCREEN_WATCH_FILE" 2>/dev/null \
+            || restarts="and does not restart a kiosk without output until enable runs again"
+        printf '  %-12s %s\n' "screen pause" "on, watch $(systemctl is-active "$SCREEN_UNIT" 2>/dev/null || true): it pauses the browser while every monitor that answers DDC/CI is off, ${restarts} (enable --no-screen-pause to turn off)"
     else
-        printf '  %-12s %s\n' "screen pause" "off: no screen watch pauses the browser"
+        printf '  %-12s %s\n' "screen pause" "off: no screen watch pauses the browser or restarts a kiosk without output"
     fi
     printf '  %-12s %s\n' "browser now" "$(browser_state)"
     if [[ "$(conf_get KIOSK_SIGNIN)" == token ]]; then
