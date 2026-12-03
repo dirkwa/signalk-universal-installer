@@ -24,7 +24,7 @@ signalk kiosk disable          # put the boot back and revoke the kiosk's sign-i
 3. Installs App Dock through the server's App Store when App Dock is the page and is not installed. Before its first start, `enable` writes the app list described above. An App Dock that is already installed keeps its own list; if it is switched off, `enable` says so and leaves it off. If App Dock was the default page and cannot be installed, the kiosk shows Freeboard-SK instead; one asked for with `--url` stays.
 4. Sets up the sign-in (next section): the Signal K user `signalk-kiosk`, its token, and the signalk-autologin plugin. Skip with `--no-autologin`.
 5. Restarts the server when step 3 or 4 installed something, since the server loads a newly installed package only when it starts.
-6. Writes the files in the table below and enables `signalk-kiosk.service`, and the service that pauses the browser while the monitor is off ([Monitor off](#monitor-off)).
+6. Writes the files in the table below and enables `signalk-kiosk.service`, and the service that pauses the browser while the monitor is off ([Monitor off](#monitor-off)) and restarts the kiosk when cage has no output enabled ([Black screen after a GPU reset](#black-screen-after-a-gpu-reset)).
 7. Disables the desktop login if the box has one, makes `multi-user.target` the boot target on a box that boots to `graphical.target`, and starts the kiosk — immediately on a box without a desktop, at the next reboot on one with a desktop still running. Disabling alone does not last: lightdm's package scripts link `display-manager.service` to `lightdm.service` again on every lightdm upgrade, and `graphical.target` starts that unit. `multi-user.target` does not. A unit that only `graphical.target` starts no longer starts at boot; on Raspberry Pi OS Trixie with the desktop those are `accounts-daemon` and `udisks2`, which D-Bus starts when a program asks for them.
 
 The App Store installs and the sign-in go through the server's admin API with the installer's admin token, `~/.signalk-doctor/signalk-token`. Without that file, `enable` still sets up the kiosk, which then opens its page signed out.
@@ -93,6 +93,18 @@ While the browser is paused, the page does nothing: it plays no sounds, so alarm
 | `/var/lib/signalk-kiosk-screen/answered` | The monitors that have answered DDC/CI, one line per connector and EDID. Written by the watch, emptied by `enable`, removed by `disable` and `--no-screen-pause`. |
 
 `enable` also installs `i2c-tools`, which provides `i2ctransfer`. `journalctl -u signalk-kiosk-screen.service` shows each pause and resume.
+
+### Black screen after a GPU reset
+
+The same service restarts the kiosk when a monitor is connected but cage has no output enabled. On a Raspberry Pi 5 with cage 0.3.1, the kernel reset the GPU after a hang (`v3d … Resetting GPU for hang` in `dmesg`). Later cage lost its GL context and logged `GL_CONTEXT_LOST in context lost` and `Failed to create FBO` on every frame. When the monitor was switched off and on again, cage saw it come back but could not enable its output. `/sys/class/drm/card1-HDMI-A-2/status` read `connected` and `enabled` read `disabled`, so the screen stayed black until cage was restarted. cage does not rebuild its renderer after a GPU reset ([cage-kiosk/cage#550](https://github.com/cage-kiosk/cage/issues/550)).
+
+The service reads `status` and `enabled` of every DRM connector at each 5-second check. When a connector is `connected` and none is `enabled` at six checks in a row, it runs `systemctl --no-block restart signalk-kiosk.service` and logs, with the number of checks so far:
+
+```
+signalk-kiosk: monitor connected, no output enabled at <n> checks in a row; restarting the kiosk (https://github.com/cage-kiosk/cage/issues/550)
+```
+
+The service restarts the kiosk only after 10 minutes of checks, counted from its own start and from each restart it requested, so an output that cage can never enable restarts the kiosk at most every 10 minutes. It counts only connectors that read `connected`: a monitor that reports itself disconnected while it gets no picture does not lead to a restart. With `-m last`, the outputs cage does not use are disabled, so one enabled output is enough. A kiosk enabled with `--no-screen-pause` has no such service, and `sudo systemctl restart signalk-kiosk.service` brings the screen back by hand.
 
 ## Chromium's frame-metrics stall
 

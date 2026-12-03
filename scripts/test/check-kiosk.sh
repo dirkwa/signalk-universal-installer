@@ -310,14 +310,19 @@ cat >"$wstubs/sleep" <<'EOF'
 round=$(( $(cat "$WSTATE/round") + 1 ))
 echo "$round" >"$WSTATE/round"
 if [[ -f "$WSTATE/swap" ]]; then
-    read -r at file content <"$WSTATE/swap"
-    [[ "$at" == "$round" ]] && printf '%s' "$content" >"$file"
+    while read -r at file content; do
+        [[ "$at" == "$round" ]] && printf '%s' "$content" >"$file"
+    done <"$WSTATE/swap"
 fi
 exit 0
 EOF
 cat >"$wstubs/pkill" <<'EOF'
 #!/bin/bash
 echo "$(cat "$WSTATE/round") pkill $*" >>"$WSTATE/signals"
+EOF
+cat >"$wstubs/systemctl" <<'EOF'
+#!/bin/bash
+echo "$(cat "$WSTATE/round") systemctl $*" >>"$WSTATE/signals"
 EOF
 chmod +x "$wstubs"/*
 
@@ -330,6 +335,11 @@ wmemory="$tmp/wmemory"
 # "EDID-C", answering as that plan says; WSWAP="<round> <content>" gives the
 # first connector a new EDID from that round on. WCARD names the DRM card
 # (card1 by default), which a Pi may number differently after a reboot.
+# WENABLED writes the first connector's enabled file (none without it) and
+# the second's as WENABLED2 says (enabled by default); WENABLE_AT="<round>
+# <content>" rewrites the first one's from that round on, and a comma
+# separates several such entries. WGAP sets the
+# watch's KIOSK_SCREEN_RESTART_GAP (600 by default).
 run_watch() {
     rm -rf "$wsys" "$wstate"
     [[ "${WKEEP:-}" == 1 ]] || rm -rf "$wmemory"
@@ -343,7 +353,20 @@ run_watch() {
         tr ' ' '\n' <<<"$WSECOND" >"$wstate/plan-15"
     fi
     if [[ -n "${WSWAP:-}" ]]; then
-        echo "${WSWAP%% *} $wsys/class/drm/${WCARD:-card1}-HDMI-A-1/edid ${WSWAP#* }" >"$wstate/swap"
+        echo "${WSWAP%% *} $wsys/class/drm/${WCARD:-card1}-HDMI-A-1/edid ${WSWAP#* }" >>"$wstate/swap"
+    fi
+    if [[ -n "${WENABLED:-}" ]]; then
+        echo "$WENABLED" >"$wsys/class/drm/${WCARD:-card1}-HDMI-A-1/enabled"
+        if [[ -n "${WSECOND:-}" ]]; then
+            echo "${WENABLED2:-enabled}" >"$wsys/class/drm/${WCARD:-card1}-HDMI-A-2/enabled"
+        fi
+    fi
+    if [[ -n "${WENABLE_AT:-}" ]]; then
+        local entries entry
+        IFS=, read -ra entries <<<"$WENABLE_AT"
+        for entry in "${entries[@]}"; do
+            echo "${entry%% *} $wsys/class/drm/${WCARD:-card1}-HDMI-A-1/enabled ${entry#* }" >>"$wstate/swap"
+        done
     fi
     if [[ "${2:-yes}" == no ]]; then
         echo disconnected >"$wsys/class/drm/${WCARD:-card1}-HDMI-A-1/status"
@@ -355,7 +378,7 @@ run_watch() {
     echo 1 >"$wstate/round"
     : >"$wstate/signals"
     PATH="$wstubs:$sysbin" WSTATE="$wstate" KIOSK_SYSFS="$wsys" KIOSK_SCREEN_STEP=7 \
-        KIOSK_SCREEN_MEMORY="$wmemory/answered" \
+        KIOSK_SCREEN_MEMORY="$wmemory/answered" KIOSK_SCREEN_RESTART_GAP="${WGAP:-600}" \
         KIOSK_SCREEN_ROUNDS=$(wc -w <<<"$1") bash "$watch" >"$wstate/out" 2>&1
     tr '\n' '|' <"$wstate/signals"
 }
@@ -418,6 +441,72 @@ if [[ "$got" == "1 pkill -CONT $p|4 pkill -STOP $p|5 pkill -STOP $p|" ]]; then
     ok "two monitors that answered together, both switched off: the browser is paused"
 else
     miss "two monitors, both off: $got"
+fi
+r='systemctl --no-block restart signalk-kiosk.service'
+got=$(WENABLED=disabled WGAP=0 run_watch "y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|6 $r|" ]]; then
+    ok "monitor connected, no output enabled: the kiosk is restarted at the sixth check"
+else
+    miss "no output enabled for 7 checks: $got"
+fi
+if grep -qF 'cage-kiosk/cage/issues/550' "$wstate/out"; then
+    ok "the restart is logged with the cage issue"
+else
+    miss "restart log: $(cat "$wstate/out")"
+fi
+got=$(WENABLED=disabled WENABLE_AT="6 enabled" WGAP=0 run_watch "y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|" ]]; then
+    ok "an output enabled at the sixth check keeps the kiosk running"
+else
+    miss "output enabled after 5 checks: $got"
+fi
+got=$(WENABLED=disabled WENABLE_AT="4 enabled,5 disabled" WGAP=0 run_watch "y y y y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|10 $r|" ]]; then
+    ok "an output enabled for one check starts the count of checks without one afresh"
+else
+    miss "output enabled at the fourth check only: $got"
+fi
+got=$(WENABLED=enabled WGAP=0 run_watch "y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|" ]]; then
+    ok "an enabled output keeps the kiosk running"
+else
+    miss "output enabled: $got"
+fi
+got=$(WENABLED=disabled WSECOND="y y y y y y y" WGAP=0 run_watch "y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|" ]]; then
+    ok "one of two monitors enabled (-m last): the kiosk keeps running"
+else
+    miss "two monitors, one enabled: $got"
+fi
+got=$(WGAP=0 run_watch "y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|" ]]; then
+    ok "no enabled file to read: the kiosk keeps running"
+else
+    miss "no enabled file: $got"
+fi
+got=$(WENABLED=disabled WGAP=0 run_watch "n n n n n n n" no)
+if [[ "$got" != *systemctl* ]]; then
+    ok "nothing connected: the kiosk is not restarted"
+else
+    miss "nothing connected, no output enabled: $got"
+fi
+got=$(WENABLED=disabled run_watch "y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|" ]]; then
+    ok "no restart before the watch has run for the restart gap"
+else
+    miss "no output enabled, default gap: $got"
+fi
+got=$(WENABLED=disabled WGAP=56 run_watch "y y y y y y y y y y y y y y y y y y")
+if [[ "$got" == "1 pkill -CONT $p|9 $r|17 $r|" ]]; then
+    ok "restarts wait out the restart gap from the start and after each restart"
+else
+    miss "no output enabled for 18 checks, 56s gap: $got"
+fi
+kiosk_unit=$(PATH="$sysbin" bash -c ". '$TMPL'; echo \"\$KIOSK_UNIT\"")
+if grep -qF "systemctl --no-block restart $kiosk_unit" "$watch"; then
+    ok "the watch restarts \$KIOSK_UNIT ($kiosk_unit)"
+else
+    miss "the watch restarts another unit than \$KIOSK_UNIT ($kiosk_unit)"
 fi
 state_dir=$(PATH="$sysbin" bash -c ". '$TMPL'; echo \"\$SCREEN_STATE\"")
 if grep -qF "MEMORY=\"\${KIOSK_SCREEN_MEMORY:-$state_dir/answered}\"" "$watch"; then
@@ -1591,7 +1680,7 @@ for f in etc/systemd/system/signalk-kiosk-screen.service usr/local/lib/signalk-k
 done
 conf_has 'KIOSK_SCREEN_PAUSE=off' "conf: screen pause off"
 status_out=$(run_helper status 2>&1)
-if grep -qF 'screen pause off: no screen watch pauses the browser' <<<"$status_out"; then
+if grep -qF 'screen pause off: no screen watch pauses the browser or restarts a kiosk without output' <<<"$status_out"; then
     ok "status: screen pause off says no screen watch pauses the browser"
 else
     miss "status screen-pause line: $(grep 'screen pause' <<<"$status_out")"
@@ -1615,7 +1704,7 @@ conf_has 'KIOSK_SCREEN_PAUSE=on' "conf: screen pause on again"
 printf '101\n102\n' >"$state/browser-pids"
 printf 'Sl\nSl\n' >"$state/browser-stat"
 status_out=$(run_helper status 2>&1)
-if grep -qF 'screen pause on, watch active: it pauses the browser while every monitor that answers DDC/CI is off' <<<"$status_out" \
+if grep -qF 'screen pause on, watch active: it pauses the browser while every monitor that answers DDC/CI is off, and restarts the kiosk when cage has no output enabled' <<<"$status_out" \
     && grep -qE '^  browser now +running$' <<<"$status_out"; then
     ok "status: screen pause on with its watch's state, the browser running"
 else
