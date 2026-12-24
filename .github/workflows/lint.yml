@@ -137,6 +137,9 @@ jobs:
       - name: host power off and reboot
         run: bash scripts/test/check-host-power.sh
 
+      - name: git for signalk devpod up
+        run: bash scripts/test/check-devpod-git.sh
+
       - name: stop plugin containers at shutdown
         run: bash scripts/test/check-container-stop.sh
 
