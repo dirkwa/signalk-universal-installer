@@ -7,9 +7,11 @@
 #      `apt-get install -y --no-install-recommends git`, through sudo.
 #   3. No git, dnf: `dnf install -y git`, through sudo.
 #   4. Running as root: no sudo.
-#   5. The install fails, or there is no package manager: exit 1 with the
-#      manual command.
-#   6. No git and no sudo as a user: exit 1, nothing installed.
+#   5. apt-get update fails, apt-get install fails, dnf install fails:
+#      exit 1 with the install command for that package manager, with sudo
+#      only for a user; no package manager: exit 1 saying so.
+#   6. No git and no sudo as a user: exit 1, nothing installed, and the
+#      command to run as root.
 # Run from the repo root.
 
 set -euo pipefail
@@ -39,8 +41,8 @@ ok()   { echo "  [OK]   $1"; }
 miss() { echo "  [MISS] $1"; fail=1; }
 
 # Each case gets a fresh bin dir; $LOG records every stubbed call.
-# STUB_UID sets what `id -u` answers; INSTALL_OK=0 makes the package
-# manager fail without providing git.
+# STUB_UID sets what `id -u` answers; FAIL=update or FAIL=install makes
+# that package manager subcommand fail without providing git.
 setup() {
     bin="$tmp/$1"
     mkdir -p "$bin"
@@ -69,7 +71,7 @@ stub_pm() {
     cat > "$bin/$1" <<STUB
 #!/bin/bash
 echo "$1 \$*" >> "\$LOG"
-[[ "\${INSTALL_OK:-1}" == 1 ]] || exit 100
+[[ "\${FAIL:-}" == "\$1" ]] && exit 100
 if [[ "\$1" == "install" ]]; then
     printf '#!/bin/bash\n' > "$bin/git"
     chmod +x "$bin/git"
@@ -143,20 +145,31 @@ else
 fi
 
 echo "5. Install fails"
-setup fails
-stub_sudo
-stub_pm apt-get
-if ! run fails INSTALL_OK=0 \
-    && grep -q 'sudo apt-get install git' "$tmp/fails.out" \
-    && ! grep -q 'apt-get install' "$tmp/fails.log"; then
-    ok "failed update: exit 1 with the manual command, no install attempted"
-else
-    miss "unexpected: $(cat "$tmp/fails.log" "$tmp/fails.out")"
+# fails_case CASE PM EXPECTED_MANUAL [VAR=value ...]
+fails_case() {
+    local case="$1" pm="$2" manual="$3"
+    shift 3
+    setup "$case"
+    stub_sudo
+    stub_pm "$pm"
+    if ! run "$case" "$@" && [[ ! -x "$bin/git" ]] \
+        && grep -qxF "      Install it with: $manual" "$tmp/$case.out"; then
+        ok "$case: exit 1 with '$manual'"
+    else
+        miss "$case: unexpected: $(cat "$tmp/$case.log" "$tmp/$case.out")"
+    fi
+}
+fails_case apt-update apt-get "sudo apt-get install git" FAIL=update
+if grep -q 'apt-get install' "$tmp/apt-update.log"; then
+    miss "apt-update: install attempted after a failed update"
 fi
+fails_case apt-install apt-get "sudo apt-get install git" FAIL=install
+fails_case dnf-install dnf "sudo dnf install git" FAIL=install
+fails_case root-install apt-get "apt-get install git" FAIL=install STUB_UID=0
 setup nopm
 stub_sudo
-if ! run nopm && grep -q 'sudo apt-get install git' "$tmp/nopm.out"; then
-    ok "no package manager: exit 1 with the manual command"
+if ! run nopm && grep -q 'No apt-get or dnf here' "$tmp/nopm.out"; then
+    ok "no package manager: exit 1 saying so"
 else
     miss "unexpected: $(cat "$tmp/nopm.out")"
 fi
@@ -165,8 +178,9 @@ echo "6. No sudo"
 setup nosudo
 stub_pm apt-get
 if ! run nosudo && [[ ! -s "$tmp/nosudo.log" ]] \
-    && grep -q 'sudo is missing' "$tmp/nosudo.out"; then
-    ok "exit 1, nothing installed"
+    && grep -q 'sudo is missing' "$tmp/nosudo.out" \
+    && grep -qxF '      As root, run: apt-get install git' "$tmp/nosudo.out"; then
+    ok "exit 1, nothing installed, the command to run as root"
 else
     miss "unexpected: $(cat "$tmp/nosudo.log" "$tmp/nosudo.out")"
 fi
