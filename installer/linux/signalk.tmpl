@@ -4207,6 +4207,36 @@ devpod_zed_ssh_config() {
     echo "#   zed ssh://${DEVPOD_RUST_WORKSPACE}.devpod/workspaces/${DEVPOD_RUST_WORKSPACE}"
 }
 
+# `devpod up` clones the workspace source with the host's git, and stops
+# with "git isn't installed" without it: Raspberry Pi OS Lite and a
+# minimal Debian 13 ship none. Installed here on first use rather than by
+# the installer, so boats that never run devpod don't carry it.
+devpod_ensure_git() {
+    command -v git >/dev/null 2>&1 && return 0
+    local sudo=()
+    if [[ "$(id -u)" -ne 0 ]]; then
+        if ! command -v sudo >/dev/null 2>&1; then
+            echo "[ERR] devpod needs git, which is not installed, and sudo is missing." >&2
+            echo "      Install git as root, then run this again." >&2
+            exit 1
+        fi
+        sudo=(sudo)
+    fi
+    echo "[i] devpod needs git to clone the workspace; installing it (sudo)."
+    if command -v apt-get >/dev/null 2>&1; then
+        if ${sudo[@]+"${sudo[@]}"} apt-get update; then
+            ${sudo[@]+"${sudo[@]}"} apt-get install -y --no-install-recommends git || true
+        fi
+    elif command -v dnf >/dev/null 2>&1; then
+        ${sudo[@]+"${sudo[@]}"} dnf install -y git || true
+    fi
+    if ! command -v git >/dev/null 2>&1; then
+        echo "[ERR] Could not install git, which devpod needs to clone the workspace." >&2
+        echo "      Install it (e.g. sudo apt-get install git), then run this again." >&2
+        exit 1
+    fi
+}
+
 # devpod prints its JSON with Go's json.Marshal: compact, no whitespace.
 devpod_ws_exists() {
     "$1" list --output json 2>/dev/null | grep -q "\"id\":\"$2\""
@@ -4292,6 +4322,7 @@ cmd_devpod() {
 
     case "$sub" in
         up)
+            devpod_ensure_git
             # Fail-open bootstrap guard: until the first vX.Y.Z tag
             # after the channel shipped, the release branch does not
             # exist and a FRESH workspace would die in devpod with a

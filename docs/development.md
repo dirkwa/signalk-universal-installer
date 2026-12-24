@@ -167,7 +167,9 @@ run on the box over SSH:
 signalk devpod up
 ```
 
-This installs the DevPod command-line tool on first use, builds the dev
+This installs the DevPod command-line tool on first use (and, through
+sudo, git, which DevPod clones the workspace with, where the box has
+none), builds the dev
 environment, and starts a **browser-based VS Code**. When it finishes,
 open in your browser:
 
